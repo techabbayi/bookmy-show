@@ -6,70 +6,68 @@
 
 ## System Architecture Diagram
 
+```mermaid
+flowchart TB
+  user[Mobile / Browser]
+  cdn[CloudFront CDN\nstatic assets, cached event pages]
+  alb[Application Load Balancer\nSSL termination, health checks, /api/* routing]
+  api[Node.js API Cluster\n4-20 instances, auto-scaling group]
+  redis[Redis Cluster\n3 nodes, cache + SETNX locks]
+  pg[(PostgreSQL Primary\nRDS db.r6g.xlarge)]
+  rr1[(Read Replica 1)]
+  rr2[(Read Replica 2)]
+  sqs[SQS Payment Queue\nvisibility timeout 30s, max receives 3]
+  dlq[SQS DLQ\npayment-dlq]
+  worker[ECS Fargate Workers\npayment processing]
+  sns[AWS SNS\nnotification fan-out]
+  ses[SES Email]
+  sms[SMS Provider\nTwilio or SNS SMS]
+
+  user -->|static assets, cached pages| cdn
+  user -->|dynamic /api/* requests| alb
+  cdn -->|cache miss for dynamic pages only| alb
+  alb -->|SSL terminated HTTP| api
+  api -->|read: availability counts, event pages, user history| redis
+  api -->|write: bookings, seat holds, status updates| pg
+  pg -->|streaming replication| rr1
+  pg -->|streaming replication| rr2
+  api -->|publish bookingId, userId, seatIds, paymentToken| sqs
+  sqs -->|message consumed by worker| worker
+  worker -->|call payment gateway| gateway[(Razorpay / PayU)]
+  worker -->|update booking + seats| pg
+  worker -->|publish confirmed booking event| sns
+  sns --> ses
+  sns --> sms
+  sqs -->|after 3 failures| dlq
+  api -->|availability cache invalidation| redis
+  api -->|seat_lock:{seat_id} SETNX| redis
 ```
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│                              USERS / CLIENTS                                       │
-│              (5L concurrent users on mobile + web apps)                            │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-                                       │
-                         ┌─────────────┴─────────────┐
-                         │                           │
-                    HTTPS (API)              WebSocket (Live Updates)
-                         │                           │
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│                            AWS API GATEWAY                                         │
-│              (Rate limiting, request validation, CORS)                             │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-                                       │
-                         ┌─────────────┴─────────────┐
-                         │                           │
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│                         APPLICATION LOAD BALANCER                                  │
-│                              (ALB / NLB)                                            │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-                                       │
-        ┌──────────────────────────────┼──────────────────────────────┐
-        │                              │                              │
-    ┌───┴────┐                    ┌───┴────┐                    ┌───┴────┐
-    │   API  │                    │   API  │                    │   API  │
-    │Server 1│                    │Server 2│   ...    Server 6   │Server 6│
-    │ Node.js│                    │ Node.js│                    │ Node.js│
-    │ 4vCPU  │                    │ 4vCPU  │                    │ 4vCPU  │
-    │ 16GB   │                    │ 16GB   │                    │ 16GB   │
-    └────┬───┘                    └────┬───┘                    └────┬───┘
-         │                             │                             │
-         │              (Connection pooling)                         │
-         │                                                            │
-         └────────────────┬──────────────────────────────────────────┘
-                          │
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│                            PGBOUNCER (Connection Pool)                              │
-│                  Max 500 connections to database                                   │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-                          │
-        ┌─────────────────┼─────────────────┬──────────────────────┐
-        │                 │                 │                      │
-    ┌───┴─────┐   ┌──────┴─────┐   ┌──────┴─────┐     ┌───────────┴────┐
-    │  Redis  │   │  PostgreSQL │   │  CloudFront│     │   SQS Payment  │
-    │ Cluster │   │   Primary   │   │    CDN     │     │      Queue     │
-    │(3 nodes)│   │   Database  │   │(Static     │     │                │
-    │ Lock &  │   │  (Primary)  │   │ Assets)    │     │  SQS Dead-     │
-    │ Cache   │   │  4vCPU      │   │            │     │  Letter Queue  │
-    │ Storage │   │  32GB RAM   │   │            │     │  (Failed msgs) │
-    └────┬────┘   └──┬──────────┘   └────────────┘     └────────────────┘
-         │           │
-         │   ┌───────┼───────────────┐
-         │   │       │               │
-         │   │   ┌───┴──────┐   ┌───┴──────┐
-         │   │   │Read      │   │Read      │
-         │   │   │Replica 1 │   │Replica 2 │
-         │   │   │(Standby) │   │(Standby) │
-         │   │   └──────────┘   └──────────┘
-         │   │
-         │   └─ Streaming replication
-         │
-         └─ Cache invalidation & locking
-```
+
+## Labeled Data Flow
+
+Every connection in the diagram has a purpose:
+
+- **Browser to CloudFront**: static UI assets, event pages, hero images, seat-map shells.
+- **Browser to ALB**: all dynamic booking calls under `/api/*`.
+- **ALB to API cluster**: SSL-terminated traffic, health-checked routing, no business logic.
+- **API to Redis**: availability counts, cached event details, and `seat_lock:{seat_id}` seat-hold locks.
+- **API to PostgreSQL primary**: seat status changes, booking inserts, payment state updates.
+- **Primary to replicas**: streaming replication for browse reads and user history queries.
+- **API to SQS**: booking payload for async payment processing.
+- **SQS to workers**: payment jobs with visibility timeout protection.
+- **Workers to SNS**: notification trigger only after confirmed payment.
+- **SNS to SES/SMS**: user-facing confirmation delivery.
+
+## Why CloudFront Is Here
+
+CloudFront sits in front of the ALB and is used for everything cacheable:
+
+- Static JS/CSS bundles
+- Event listing pages
+- Venue images and artwork
+- Cached landing pages during browse traffic spikes
+
+It does not cache seat status or booking confirmation responses. Those always flow through the API and source-of-truth data stores.
 
 ---
 

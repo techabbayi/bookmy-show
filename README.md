@@ -146,6 +146,16 @@ The following architecture is designed to satisfy all three constraints:
 - **[QUEUE.md](docs/QUEUE.md)**: Async order flow with worker logic and edge cases
 - **[ARCHITECTURE.md](docs/ARCHITECTURE.md)**: Full system diagram and component interactions
 - **[DESIGN-DECISIONS.md](docs/DESIGN-DECISIONS.md)**: Detailed justification for all choices
+- **[PANEL-QA.md](docs/PANEL-QA.md)**: Five panel questions and defensible answers
+- **[DESIGN-UPDATES.md](docs/DESIGN-UPDATES.md)**: Post-roast updates and revision log
+
+---
+
+## Part B Defense Notes
+
+The Part B review probes the weakest points of the design: Redis failure, replica lag, abuse prevention, SQS outage handling, and CDN placement. The answers and revisions for those scenarios are documented in [PANEL-QA.md](docs/PANEL-QA.md), [DESIGN-DECISIONS.md](docs/DESIGN-DECISIONS.md), and [DESIGN-UPDATES.md](docs/DESIGN-UPDATES.md).
+
+The updated system diagram, with CloudFront placed in front of the ALB, is in [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 

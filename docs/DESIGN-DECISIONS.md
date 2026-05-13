@@ -4,6 +4,33 @@
 
 ---
 
+## Justification Template
+
+Use this format when defending a decision in the panel or when adding a new design note:
+
+```md
+## Decision: [Short decision name]
+
+**Context:** What constraint or requirement drove this decision?
+
+**Options considered:**
+1. [Option A] - why considered, why not chosen
+2. [Option B] - why considered, why not chosen
+3. [Option C - chosen] - why this one
+
+**Why chosen:**
+The specific technical reason. Reference capacity numbers, budget constraints, or failure modes that disqualified the other options.
+
+**Tradeoffs accepted:**
+What this design cannot do that the alternatives could.
+What failure modes this leaves open.
+
+**Revision trigger:**
+What change in requirements or scale would cause you to reconsider this decision.
+```
+
+---
+
 ## Decision Matrix
 
 | Decision | Choice | Why This | Why Not Other | Trade-off |
@@ -20,6 +47,62 @@
 | **Failure Handling** | Idempotency keys + DLQ | Prevents double-charges, clear failure path | Transactional retry: complex | Need operator monitoring DLQ |
 
 ---
+
+## New Panel-Driven Decisions
+
+### Decision: Per-User Seat Hold Counter
+
+**Context:** Prevent a single user from hoarding seats across many browser tabs during a sale spike.
+
+**Options considered:**
+1. IP-based rate limit - too weak; users can switch networks or use multiple IPs.
+2. No limit - simplest, but allows abuse to block real buyers.
+3. Redis user counter with hard threshold - chosen because it is cheap and immediate.
+
+**Why chosen:**
+A Redis counter keyed by authenticated user ID rejects excessive hold attempts before seat-lock acquisition. It protects the hottest path with one extra O(1) lookup and avoids any database cost for abuse traffic.
+
+**Tradeoffs accepted:**
+It does not fully stop abuse across multiple accounts. It also introduces a policy threshold that must be tuned.
+
+**Revision trigger:**
+If abuse moves from single-user hoarding to multi-account fraud, add stronger account verification or payment-method binding.
+
+### Decision: SQS Publish Circuit Breaker
+
+**Context:** Protect the booking flow when SQS publishing fails during a sale.
+
+**Options considered:**
+1. Keep retrying forever - too much latency and no clear failure behavior.
+2. Return 500 immediately - correct but poor UX if the issue is brief.
+3. Synchronous fallback after a short breaker window - chosen to preserve progress.
+
+**Why chosen:**
+After repeated publish failures, the API should stop pretending the async path is healthy and either switch to a limited synchronous fallback or return a controlled failure. This keeps the system honest and prevents silent booking loss.
+
+**Tradeoffs accepted:**
+The fallback is lower throughput and more expensive, but it is safer than pretending messages were queued when they were not.
+
+**Revision trigger:**
+If SQS stability becomes a recurring issue, move to a second queue or a more durable event bus.
+
+### Decision: Availability Reads Are Approximate
+
+**Context:** Read replicas can lag, and availability counts do not need to be exact at browse time.
+
+**Options considered:**
+1. Synchronous replication - too slow and expensive.
+2. Replica reads for browse pages, primary for booking confirmation - chosen.
+3. Primary-only reads - accurate, but overloads the primary.
+
+**Why chosen:**
+Browse-time counts are advisory. The final booking check always happens on the primary under a lock, so stale browse data cannot cause double-booking.
+
+**Tradeoffs accepted:**
+The browse page may show a seat as available even after it is sold. The booking flow is the source of truth.
+
+**Revision trigger:**
+If product requirements demand strict live counts on the browse page, introduce a stronger live inventory feed or websockets.
 
 ## Concurrency Strategy: Redis SETNX (Chosen)
 

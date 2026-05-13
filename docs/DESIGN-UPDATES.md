@@ -52,6 +52,66 @@
 
 ---
 
+## Version 1.1 - Part B Review Update (2025-05-13)
+
+### Update 1: Added Per-User Seat Hold Limit ✅
+
+**Triggered by:** Panel Question 3 - seat holding abuse
+
+**What changed:**
+- Added a Redis counter keyed by authenticated user ID
+- Enforced a hard hold limit before seat-lock acquisition
+- Designed the API to return 429 Too Many Requests when the limit is exceeded
+- Documented a shorter hold window during active sale periods
+
+**Why this is necessary:**
+Without this, one user can open many tabs and hold a large block of inventory hostage, which hurts genuine buyers during the exact window when demand is highest.
+
+**What it costs:**
+One extra Redis GET/INCR per hold request. The latency cost is negligible compared with the lock itself.
+
+**What it doesn't solve:**
+It does not stop a coordinated multi-account abuse pattern. That needs stronger identity controls.
+
+### Update 2: Added SQS Publish Circuit Breaker ✅
+
+**Triggered by:** Panel Question 4 - SQS outage
+
+**What changed:**
+- Added an explicit failure mode for repeated SQS publish errors
+- Defined a circuit-breaker behavior after sustained publish failures
+- Added booking status polling as the user-facing recovery signal
+- Clarified that the API should not silently pretend the async queue is healthy
+
+**Why this is necessary:**
+If SQS publish fails during a sale, the system needs a clear behavior: either fail fast or switch to a controlled fallback. Silent loss of a queue message is not acceptable.
+
+**What it costs:**
+Slightly more control-flow complexity in the API and a fallback path that is slower than the happy path.
+
+**What it doesn't solve:**
+It does not make the system immune to a long AWS outage. It only makes the failure mode explicit and recoverable.
+
+### Update 3: Added CDN Placement and Read Path Clarity ✅
+
+**Triggered by:** Panel Question 5 - CDN placement
+
+**What changed:**
+- Placed CloudFront in front of the ALB
+- Clarified that CDN only serves cacheable static and browse assets
+- Clarified that booking and seat-state calls bypass CDN and stay on the live API path
+
+**Why this is necessary:**
+The panel needs to see where browse traffic is absorbed and where correctness-critical traffic remains dynamic.
+
+**What it costs:**
+Almost nothing beyond standard CDN configuration, but it requires discipline about what is cacheable.
+
+**What it doesn't solve:**
+It does not guarantee exact live inventory values. That is still handled at booking time on the primary.
+
+---
+
 ## Key Design Highlights for Part B Defense
 
 ### 1. Why Redis SETNX Over FOR UPDATE?
